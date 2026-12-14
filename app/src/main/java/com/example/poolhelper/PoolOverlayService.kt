@@ -3,6 +3,7 @@ package com.example.poolhelper
 import android.app.*
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -165,15 +166,23 @@ class PoolOverlayService : Service() {
     }
 
     private fun startScreenCapture() {
+        val handler = Handler(Looper.getMainLooper())
+
+        // Android 14+ / 17 için ZORUNLU: Callback kaydedilmezse yayın başladığı anda çöker
+        mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                stopSelf()
+            }
+        }, handler)
+
         imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
             "PoolCapture",
             screenWidth, screenHeight, screenDensity,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface, null, null
+            imageReader?.surface, null, handler
         )
 
-        val handler = Handler(Looper.getMainLooper())
         imageReader?.setOnImageAvailableListener({ reader ->
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
@@ -201,7 +210,6 @@ class PoolOverlayService : Service() {
             }
         }, handler)
     }
-
     private fun processFrameWithOpenCV(bitmap: Bitmap) {
         val rgbaMat = Mat()
         Utils.bitmapToMat(bitmap, rgbaMat)
@@ -463,7 +471,11 @@ class PoolOverlayService : Service() {
             .setContentText("Oyun ekranı analiz ediliyor...")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
-        startForeground(101, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(101, notification)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
