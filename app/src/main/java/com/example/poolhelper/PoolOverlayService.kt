@@ -3,10 +3,7 @@ package com.example.poolhelper
 import android.app.*
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Color
-import android.graphics.PixelFormat
-import android.graphics.PointF
+import android.graphics.*
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -16,7 +13,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.view.Gravity
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
 import androidx.core.app.NotificationCompat
 import org.opencv.android.OpenCVLoader
 import org.opencv.android.Utils
@@ -31,6 +31,7 @@ class PoolOverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var overlayView: OverlayView
+    private var controlBar: LinearLayout? = null
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -46,17 +47,16 @@ class PoolOverlayService : Service() {
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val metrics = resources.displayMetrics
-        // Her zaman yatay (landscape) boyutları baz al
         screenWidth = max(metrics.widthPixels, metrics.heightPixels)
         screenHeight = min(metrics.widthPixels, metrics.heightPixels)
         screenDensity = metrics.densityDpi
 
         setupOverlayWindow()
+        setupFloatingControlBar()
     }
 
     private fun setupOverlayWindow() {
         overlayView = OverlayView(this)
-
         val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -73,8 +73,72 @@ class PoolOverlayService : Service() {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
-
         windowManager.addView(overlayView, params)
+    }
+
+    private fun setupFloatingControlBar() {
+        val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.argb(160, 20, 20, 20))
+            setPadding(8, 4, 8, 4)
+        }
+
+        fun createMiniBtn(label: String, onClick: (Button) -> Unit): Button {
+            return Button(this).apply {
+                text = label
+                textSize = 11f
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.TRANSPARENT)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(16, 8, 16, 8)
+                setOnClickListener { onClick(this) }
+            }
+        }
+
+        val toggleBtn = createMiniBtn("GİZLE") { btn ->
+            overlayView.isOverlayVisible = !overlayView.isOverlayVisible
+            btn.text = if (overlayView.isOverlayVisible) "GİZLE" else "AÇ"
+            overlayView.postInvalidate()
+        }
+
+        val boxBtn = createMiniBtn("KUTU") { btn ->
+            overlayView.showCalibrationBox = !overlayView.showCalibrationBox
+            btn.setTextColor(if (overlayView.showCalibrationBox) Color.RED else Color.WHITE)
+            overlayView.postInvalidate()
+        }
+
+        val closeBtn = createMiniBtn("X") {
+            stopSelf()
+        }.apply { setTextColor(Color.parseColor("#FF5555")) }
+
+        bar.addView(toggleBtn)
+        bar.addView(boxBtn)
+        bar.addView(closeBtn)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            layoutFlag,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 20
+            y = 20
+        }
+
+        controlBar = bar
+        windowManager.addView(bar, params)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -93,7 +157,6 @@ class PoolOverlayService : Service() {
             mediaProjection = projectionManager.getMediaProjection(resultCode, data)
             startScreenCapture()
         }
-
         return START_STICKY
     }
 
@@ -110,9 +173,8 @@ class PoolOverlayService : Service() {
         imageReader?.setOnImageAvailableListener({ reader ->
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
-                // İşlemciyi yormamak için saniyede ~15 kare analiz et
                 val now = System.currentTimeMillis()
-                if (now - lastProcessTime < 65) return@setOnImageAvailableListener
+                if (now - lastProcessTime < 65 || !overlayView.isOverlayVisible) return@setOnImageAvailableListener
                 lastProcessTime = now
 
                 val planes = image.planes
@@ -143,11 +205,11 @@ class PoolOverlayService : Service() {
         val w = rgbaMat.cols()
         val h = rgbaMat.rows()
 
-        // 8 Ball Pool masa iç alanı (yaklaşık oranlar)
         val tableLeft = (w * 0.12).toInt()
         val tableTop = (h * 0.21).toInt()
         val tableRight = (w * 0.88).toInt()
         val tableBottom = (h * 0.88).toInt()
+        val boundsRectF = RectF(tableLeft.toFloat(), tableTop.toFloat(), tableRight.toFloat(), tableBottom.toFloat())
         val tableRect = Rect(tableLeft, tableTop, tableRight - tableLeft, tableBottom - tableTop)
 
         val tableMat = Mat(rgbaMat, tableRect)
@@ -187,20 +249,14 @@ class PoolOverlayService : Service() {
             }
         }
 
-        // Beyaz top yoksa ekranı temizle (Ana ekranda veya menüde çizim yapmaz)
         if (cueBall == null) {
-            overlayView.updateTrajectories(emptyList(), null, 20f)
+            overlayView.updateTrajectories(emptyList(), null, 20f, null, boundsRectF)
         } else {
             val aimDir = detectAimDirection(rgbaMat, cueBall)
             if (aimDir == null) {
-                // Nişan çizgisi yoksa ekranı temizle
-                overlayView.updateTrajectories(emptyList(), null, cueBall.third)
+                overlayView.updateTrajectories(emptyList(), null, cueBall.third, null, boundsRectF)
             } else {
-                calculateAndRender(
-                    cueBall, aimDir, targetBalls,
-                    tableLeft.toFloat(), tableTop.toFloat(),
-                    tableRight.toFloat(), tableBottom.toFloat()
-                )
+                calculateAndRender(cueBall, aimDir, targetBalls, boundsRectF)
             }
         }
 
@@ -210,9 +266,6 @@ class PoolOverlayService : Service() {
         circles.release()
     }
 
-    /**
-     * Beyaz topun etrafındaki saf beyaz nişan çizgisini (HoughLinesP) bularak birim yön vektörünü döndürür.
-     */
     private fun detectAimDirection(rgbaMat: Mat, cueBall: Triple<Float, Float, Float>): PointF? {
         val (cx, cy, cr) = cueBall
         val searchBox = (cr * 7).toInt()
@@ -224,10 +277,8 @@ class PoolOverlayService : Service() {
 
         val roi = Mat(rgbaMat, Rect(x1, y1, x2 - x1, y2 - y1))
         val whiteMask = Mat()
-        // Sadece saf beyaz pikselleri yakala (oyunun nişan çizgisi)
         Core.inRange(roi, Scalar(235.0, 235.0, 235.0, 0.0), Scalar(255.0, 255.0, 255.0, 255.0), whiteMask)
 
-        // Beyaz topun kendi gövdesini maskeden sil ki sadece dışarı çıkan çizgi kalsın
         val localCx = cx - x1
         val localCy = cy - y1
         Imgproc.circle(whiteMask, Point(localCx.toDouble(), localCy.toDouble()), (cr * 1.4).toInt(), Scalar(0.0), -1)
@@ -249,12 +300,10 @@ class PoolOverlayService : Service() {
             val d1 = hypot(lx1 - localCx, ly1 - localCy)
             val d2 = hypot(lx2 - localCx, ly2 - localCy)
 
-            // Çizginin bir ucu beyaz topa yakın olmalı
             if (min(d1, d2) > cr * 3.5) continue
 
             if (len > bestScore) {
                 bestScore = len
-                // Beyaz toptan dışarı doğru olan yönü seç
                 val dx = if (d1 < d2) (lx2 - lx1) else (lx1 - lx2)
                 val dy = if (d1 < d2) (ly2 - ly1) else (ly1 - ly2)
                 val norm = hypot(dx, dy)
@@ -272,81 +321,131 @@ class PoolOverlayService : Service() {
 
     private fun calculateAndRender(
         cueBall: Triple<Float, Float, Float>,
-        dir: PointF,
+        initialDir: PointF,
         targets: List<Triple<Float, Float, Float>>,
-        tLeft: Float, tTop: Float, tRight: Float, tBottom: Float
+        bounds: RectF
     ) {
-        val (cx, cy, cr) = cueBall
+        val cr = cueBall.third
         val drawList = mutableListOf<TrajectoryLine>()
+        var ghostPoint: PointF? = null
+        var pocketHit: PointF? = null
 
-        // 1. Işın boyunca en yakın hedef top çarpışmasını bul (Ray-Circle Intersection)
-        var closestT = Float.MAX_VALUE
-        var hitBall: Triple<Float, Float, Float>? = null
+        // Masadaki 6 deliğin koordinatları
+        val midX = (bounds.left + bounds.right) / 2f
+        val pockets = listOf(
+            PointF(bounds.left, bounds.top),
+            PointF(midX, bounds.top),
+            PointF(bounds.right, bounds.top),
+            PointF(bounds.left, bounds.bottom),
+            PointF(midX, bounds.bottom),
+            PointF(bounds.right, bounds.bottom)
+        )
 
-        for (ball in targets) {
-            val (tx, ty, tr) = ball
-            val fx = tx - cx
-            val fy = ty - cy
-            val proj = fx * dir.x + fy * dir.y
-            if (proj <= 0f) continue // Top arkada kalıyor
+        var curX = cueBall.first
+        var curY = cueBall.second
+        var dirX = initialDir.x
+        var dirY = initialDir.y
 
-            val perpSq = (fx * fx + fy * fy) - (proj * proj)
-            val combinedR = cr + tr
-            if (perpSq < combinedR * combinedR) {
-                val distToHit = proj - sqrt(combinedR * combinedR - perpSq)
-                if (distToHit > 0f && distToHit < closestT) {
-                    closestT = distToHit
-                    hitBall = ball
+        // En fazla 2 bant sekmesi hesapla
+        for (bounce in 0..2) {
+            var closestT = Float.MAX_VALUE
+            var hitBall: Triple<Float, Float, Float>? = null
+
+            for (ball in targets) {
+                val (tx, ty, tr) = ball
+                val fx = tx - curX
+                val fy = ty - curY
+                val proj = fx * dirX + fy * dirY
+                if (proj <= 0f) continue
+
+                val perpSq = (fx * fx + fy * fy) - (proj * proj)
+                val combinedR = cr + tr
+                if (perpSq < combinedR * combinedR) {
+                    val distToHit = proj - sqrt(combinedR * combinedR - perpSq)
+                    if (distToHit > 0f && distToHit < closestT) {
+                        closestT = distToHit
+                        hitBall = ball
+                    }
                 }
             }
-        }
 
-        // 2. Masa bantlarına olan mesafeyi hesapla
-        val wallTLeft = if (dir.x < 0) (tLeft + cr - cx) / dir.x else Float.MAX_VALUE
-        val wallTRight = if (dir.x > 0) (tRight - cr - cx) / dir.x else Float.MAX_VALUE
-        val wallTTop = if (dir.y < 0) (tTop + cr - cy) / dir.y else Float.MAX_VALUE
-        val wallTBottom = if (dir.y > 0) (tBottom - cr - cy) / dir.y else Float.MAX_VALUE
+            val wallTLeft = if (dirX < 0) (bounds.left + cr - curX) / dirX else Float.MAX_VALUE
+            val wallTRight = if (dirX > 0) (bounds.right - cr - curX) / dirX else Float.MAX_VALUE
+            val wallTTop = if (dirY < 0) (bounds.top + cr - curY) / dirY else Float.MAX_VALUE
+            val wallTBottom = if (dirY > 0) (bounds.bottom - cr - curY) / dirY else Float.MAX_VALUE
+            val minWallT = minOf(wallTLeft, wallTRight, wallTTop, wallTBottom)
 
-        val minWallT = minOf(wallTLeft, wallTRight, wallTTop, wallTBottom)
+            if (hitBall != null && closestT < minWallT) {
+                // Hedef topa çarpışma
+                val gx = curX + dirX * closestT
+                val gy = curY + dirY * closestT
+                ghostPoint = PointF(gx, gy)
 
-        var ghostPoint: PointF? = null
+                drawList.add(TrajectoryLine(PointF(curX, curY), ghostPoint, Color.YELLOW, 6f))
 
-        if (hitBall != null && closestT < minWallT) {
-            // Hedef topa çarpıyor
-            val gx = cx + dir.x * closestT
-            val gy = cy + dir.y * closestT
-            ghostPoint = PointF(gx, gy)
+                // Hedef topun gidiş yönü
+                val hdx = hitBall.first - gx
+                val hdy = hitBall.second - gy
+                val hDist = hypot(hdx, hdy)
+                if (hDist > 0f) {
+                    val ux = hdx / hDist
+                    val uy = hdy / hDist
 
-            // Beyaz topun gidiş yolu (Sarı)
-            drawList.add(TrajectoryLine(PointF(cx, cy), ghostPoint, Color.YELLOW))
+                    // Deliğe giriyor mu kontrol et
+                    pocketHit = checkPocketHit(hitBall.first, hitBall.second, ux, uy, pockets, cr * 1.9f)
+                    val targetColor = if (pocketHit != null) Color.parseColor("#00FF66") else Color.GREEN
+                    val targetWidth = if (pocketHit != null) 9f else 6f
 
-            // Hedef topun gideceği yön (Yeşil)
-            val hdx = hitBall.first - gx
-            val hdy = hitBall.second - gy
-            val hDist = hypot(hdx, hdy)
-            if (hDist > 0f) {
-                val ux = hdx / hDist
-                val uy = hdy / hDist
-                val endX = hitBall.first + ux * (screenWidth * 0.45f)
-                val endY = hitBall.second + uy * (screenWidth * 0.45f)
-                drawList.add(TrajectoryLine(PointF(hitBall.first, hitBall.second), PointF(endX, endY), Color.GREEN))
+                    val endX = (hitBall.first + ux * (screenWidth * 0.5f)).coerceIn(bounds.left, bounds.right)
+                    val endY = (hitBall.second + uy * (screenWidth * 0.5f)).coerceIn(bounds.top, bounds.bottom)
+                    drawList.add(TrajectoryLine(PointF(hitBall.first, hitBall.second), PointF(endX, endY), targetColor, targetWidth))
+
+                    // Beyaz topun 90 derece sekme yönü (Faul önleyici kesikli mor çizgi)
+                    val dot = dirX * ux + dirY * uy
+                    var defX = dirX - dot * ux
+                    var defY = dirY - dot * uy
+                    val defNorm = hypot(defX, defY)
+                    if (defNorm > 0.05f) {
+                        defX /= defNorm
+                        defY /= defNorm
+                        val defEndX = (gx + defX * (screenWidth * 0.22f)).coerceIn(bounds.left, bounds.right)
+                        val defEndY = (gy + defY * (screenWidth * 0.22f)).coerceIn(bounds.top, bounds.bottom)
+                        drawList.add(TrajectoryLine(ghostPoint, PointF(defEndX, defEndY), Color.MAGENTA, 5f, isDashed = true))
+                    }
+                }
+                break // Topa çarptıktan sonra döngüyü bitir
+            } else if (minWallT < Float.MAX_VALUE) {
+                // Bant sekmesi
+                val wx = curX + dirX * minWallT
+                val wy = curY + dirY * minWallT
+                val lineColor = if (bounce == 0) Color.YELLOW else Color.parseColor("#FFA500")
+                drawList.add(TrajectoryLine(PointF(curX, curY), PointF(wx, wy), lineColor, 5f))
+
+                // Yansıma vektörünü güncelle ve sonraki sekmeye geç
+                if (minWallT == wallTLeft || minWallT == wallTRight) dirX = -dirX else dirY = -dirY
+                curX = wx
+                curY = wy
+            } else {
+                break
             }
-        } else if (minWallT < Float.MAX_VALUE) {
-            // Boş bant sekmesi (Bank shot)
-            val wx = cx + dir.x * minWallT
-            val wy = cy + dir.y * minWallT
-            drawList.add(TrajectoryLine(PointF(cx, cy), PointF(wx, wy), Color.YELLOW))
-
-            // Yansıma vektörü
-            val rx = if (minWallT == wallTLeft || minWallT == wallTRight) -dir.x else dir.x
-            val ry = if (minWallT == wallTTop || minWallT == wallTBottom) -dir.y else dir.y
-
-            val bounceEndX = (wx + rx * (screenWidth * 0.35f)).coerceIn(tLeft, tRight)
-            val bounceEndY = (wy + ry * (screenWidth * 0.35f)).coerceIn(tTop, tBottom)
-            drawList.add(TrajectoryLine(PointF(wx, wy), PointF(bounceEndX, bounceEndY), Color.GREEN))
         }
 
-        overlayView.updateTrajectories(drawList, ghostPoint, cr)
+        overlayView.updateTrajectories(drawList, ghostPoint, cr, pocketHit, bounds)
+    }
+
+    private fun checkPocketHit(
+        startX: Float, startY: Float, ux: Float, uy: Float,
+        pockets: List<PointF>, tolerance: Float
+    ): PointF? {
+        for (p in pockets) {
+            val fx = p.x - startX
+            val fy = p.y - startY
+            val proj = fx * ux + fy * uy
+            if (proj <= 0f) continue
+            val perpDist = hypot(fx - proj * ux, fy - proj * uy)
+            if (perpDist <= tolerance) return p
+        }
+        return null
     }
 
     private fun startForegroundNotification() {
@@ -360,7 +459,6 @@ class PoolOverlayService : Service() {
             .setContentText("Oyun ekranı analiz ediliyor...")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
-
         startForeground(101, notification)
     }
 
@@ -370,8 +468,7 @@ class PoolOverlayService : Service() {
         super.onDestroy()
         virtualDisplay?.release()
         mediaProjection?.stop()
-        if (::overlayView.isInitialized) {
-            windowManager.removeView(overlayView)
-        }
+        if (::overlayView.isInitialized) windowManager.removeView(overlayView)
+        controlBar?.let { windowManager.removeView(it) }
     }
 }
