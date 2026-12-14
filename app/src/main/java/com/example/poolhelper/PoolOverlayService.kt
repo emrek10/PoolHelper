@@ -51,15 +51,20 @@ class PoolOverlayService : Service() {
         OpenCVLoader.initDebug()
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val metrics = resources.displayMetrics
-        screenWidth = max(metrics.widthPixels, metrics.heightPixels)
-        screenHeight = min(metrics.widthPixels, metrics.heightPixels)
-        screenDensity = metrics.densityDpi
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            screenWidth = max(bounds.width(), bounds.height())
+            screenHeight = min(bounds.width(), bounds.height())
+        } else {
+            val metrics = resources.displayMetrics
+            screenWidth = max(metrics.widthPixels, metrics.heightPixels)
+            screenHeight = min(metrics.widthPixels, metrics.heightPixels)
+        }
+        screenDensity = resources.displayMetrics.densityDpi
 
         setupOverlayWindow()
         setupFloatingControlBar()
     }
-
     private fun setupOverlayWindow() {
         overlayView = OverlayView(this)
         val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -217,10 +222,10 @@ class PoolOverlayService : Service() {
         val w = rgbaMat.cols()
         val h = rgbaMat.rows()
 
-        val tableLeft = (w * 0.12).toInt()
-        val tableTop = (h * 0.21).toInt()
-        val tableRight = (w * 0.88).toInt()
-        val tableBottom = (h * 0.88).toInt()
+        val tableLeft = (w * 0.19).toInt()
+        val tableTop = (h * 0.26).toInt()
+        val tableRight = (w * 0.82).toInt()
+        val tableBottom = (h * 0.89).toInt()
         val boundsRectF = RectF(tableLeft.toFloat(), tableTop.toFloat(), tableRight.toFloat(), tableBottom.toFloat())
         val tableRect = Rect(tableLeft, tableTop, tableRight - tableLeft, tableBottom - tableTop)
 
