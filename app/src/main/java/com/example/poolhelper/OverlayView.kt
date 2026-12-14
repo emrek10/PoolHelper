@@ -1,7 +1,12 @@
 package com.example.poolhelper
 
 import android.content.Context
-import android.graphics.*
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.PointF
+import android.graphics.RectF
 import android.view.View
 
 data class TrajectoryLine(
@@ -12,6 +17,13 @@ data class TrajectoryLine(
     val isDashed: Boolean = false
 )
 
+data class BestShotVisual(
+    val cuePoint: PointF,
+    val ghostPoint: PointF,
+    val targetBall: PointF,
+    val pocket: PointF
+)
+
 class OverlayView(context: Context) : View(context) {
 
     private val lines = mutableListOf<TrajectoryLine>()
@@ -19,6 +31,8 @@ class OverlayView(context: Context) : View(context) {
     private var ballRadius: Float = 25f
     private var highlightedPocket: PointF? = null
     private var tableBounds: RectF? = null
+    private var bestShot: BestShotVisual? = null
+
     var showCalibrationBox: Boolean = false
     var isOverlayVisible: Boolean = true
 
@@ -49,6 +63,21 @@ class OverlayView(context: Context) : View(context) {
         isAntiAlias = true
     }
 
+    private val bestShotPaint = Paint().apply {
+        color = Color.parseColor("#FFD700")
+        strokeWidth = 5f
+        style = Paint.Style.STROKE
+        isAntiAlias = true
+        pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
+    }
+
+    private val bestBallRingPaint = Paint().apply {
+        color = Color.parseColor("#FFD700")
+        strokeWidth = 6f
+        style = Paint.Style.STROKE
+        isAntiAlias = true
+    }
+
     private val calibrationPaint = Paint().apply {
         color = Color.RED
         strokeWidth = 4f
@@ -61,7 +90,8 @@ class OverlayView(context: Context) : View(context) {
         ghost: PointF?,
         radius: Float,
         pocketHit: PointF? = null,
-        bounds: RectF? = null
+        bounds: RectF? = null,
+        recommendedShot: BestShotVisual? = null
     ) {
         lines.clear()
         lines.addAll(newLines)
@@ -69,6 +99,7 @@ class OverlayView(context: Context) : View(context) {
         ballRadius = radius
         highlightedPocket = pocketHit
         tableBounds = bounds
+        bestShot = recommendedShot
         postInvalidate()
     }
 
@@ -76,12 +107,19 @@ class OverlayView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (!isOverlayVisible) return
 
-        // Kalibrasyon açıksa masa sınırlarını kırmızı çerçeveyle göster
         if (showCalibrationBox) {
             tableBounds?.let { canvas.drawRect(it, calibrationPaint) }
         }
 
-        // Yörünge çizgileri
+        // En iyi vuruş önerisi (Altın rengi kesikli yol + hedef top halkası)
+        bestShot?.let { shot ->
+            canvas.drawLine(shot.cuePoint.x, shot.cuePoint.y, shot.ghostPoint.x, shot.ghostPoint.y, bestShotPaint)
+            canvas.drawLine(shot.targetBall.x, shot.targetBall.y, shot.pocket.x, shot.pocket.y, bestShotPaint)
+            canvas.drawCircle(shot.targetBall.x, shot.targetBall.y, ballRadius * 1.35f, bestBallRingPaint)
+            canvas.drawCircle(shot.ghostPoint.x, shot.ghostPoint.y, ballRadius * 0.45f, bestBallRingPaint)
+        }
+
+        // Mevcut nişan yörüngesi
         for (line in lines) {
             val paint = if (line.isDashed) dashedPaint else solidPaint
             paint.color = line.color
@@ -89,12 +127,10 @@ class OverlayView(context: Context) : View(context) {
             canvas.drawLine(line.start.x, line.start.y, line.end.x, line.end.y, paint)
         }
 
-        // Çarpışma anındaki hayalet top (Ghost Ball)
         ghostCenter?.let {
             canvas.drawCircle(it.x, it.y, ballRadius, ghostBallPaint)
         }
 
-        // Top deliğe gidiyorsa delik etrafında yeşil hedef halkası çiz
         highlightedPocket?.let {
             canvas.drawCircle(it.x, it.y, ballRadius * 1.8f, pocketHitPaint)
         }
